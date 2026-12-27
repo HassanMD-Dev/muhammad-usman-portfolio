@@ -9,7 +9,8 @@ import gsap from 'gsap';
  * behaviour (star canvas, typing, scroll-spy, reveal, GSAP tilt/hover)
  * is the same code running inside useEffect.
  * Only change: the contact form has a single "Send Message" button and
- * posts to /api/contact, which emails the query to Muhammad.
+ * posts directly from the browser to FormSubmit, which emails the
+ * query to Muhammad (hmuhammadosman@gmail.com).
  */
 export default function Home() {
   useEffect(() => {
@@ -54,7 +55,12 @@ export default function Home() {
         e.target.querySelectorAll('.fill').forEach(function(f){f.style.width=f.dataset.w+'%';});
         io.unobserve(e.target);}});},{threshold:.15});
     document.querySelectorAll('.reveal').forEach(function(n){io.observe(n);});
-    /* ---- Contact form: validation + email delivery via /api/contact ---- */
+    /* ---- Contact form: validation + email delivery via FormSubmit ----
+       The browser posts DIRECTLY to FormSubmit's AJAX endpoint, so the
+       request carries the live site's real Referer/Origin (FormSubmit
+       rejects submissions without them, and serverless hosts like
+       Netlify can have their server-side requests blocked). To change
+       the recipient email, replace hmuhammadosman@gmail.com below. */
     var form=document.getElementById('contactForm'),
         sendBtn=document.getElementById('sendBtn'),
         successBox=document.getElementById('formSuccess'),
@@ -124,32 +130,55 @@ export default function Home() {
       sendBtn.disabled=true;
       sendBtn.innerHTML='<span class="spinner" aria-hidden="true"></span>Sending…';
       try{
-        var res=await fetch('/api/contact',{
+        if(d.company){
+          /* Honeypot filled by a bot — pretend success, send nothing. */
+          form.reset();
+          successText.innerHTML='Thank you, <b>'+esc(d.name)+'</b>! Your message has been sent to Muhammad\'s email. He will get back to you soon.';
+          successBox.classList.add('show');
+          return;
+        }
+        var res=await fetch('https://formsubmit.co/ajax/hmuhammadosman@gmail.com',{
+          method:'POST',
+          headers:{'Content-Type':'application/json','Accept':'application/json'},
+          body:JSON.stringify({
+            name:d.name,
+            email:d.email,
+            phone:d.phone||'Not provided',
+            subject:d.subject,
+            message:d.message,
+            _subject:'Amazon Product Research Inquiry — '+d.subject,
+            _template:'table',
+            _replyto:d.email,
+            _captcha:'false',
+            _url:window.location.href
+          })
+        });
+        var data=await res.json().catch(function(){return{};});
+        /* FormSubmit reports success as the STRING "true"/"false" and
+           can return HTTP 200 even when it rejected the submission —
+           never treat res.ok alone as success. */
+        var succeeded=data.success===true||String(data.success).toLowerCase()==='true';
+        var fsMessage=String(data.message||'').toLowerCase();
+        var activationRequired=fsMessage.indexOf('activat')!==-1||
+          fsMessage.indexOf('confirm your email')!==-1||
+          fsMessage.indexOf('verify your email')!==-1;
+        if(!activationRequired&&(!res.ok||!succeeded)){
+          throw new Error('Your message could not be sent right now. Please try again, or email hmuhammadosman@gmail.com directly.');
+        }
+        /* Best-effort backup copy on the server; email above is the
+           real delivery, so ignore any failure here. */
+        fetch('/api/contact',{
           method:'POST',
           headers:{'Content-Type':'application/json'},
           body:JSON.stringify(d)
-        });
-        var data=await res.json().catch(function(){return{};});
-        if(!res.ok||!data.ok){
-          if(data.errors){
-            fields.forEach(function(f){
-              var key={fName:'name',fEmail:'email',fPhone:'phone',fSubject:'subject',fMsg:'message'}[f.el.id];
-              if(data.errors[key]){
-                f.err.textContent=data.errors[key];
-                f.el.closest('.field').classList.add('invalid');
-                f.el.setAttribute('aria-invalid','true');
-              }
-            });
-          }
-          throw new Error(data.error||'Your message could not be sent. Please try again.');
-        }
+        }).catch(function(){});
         form.reset();
         fields.forEach(function(f){
           f.err.textContent='';
           f.el.closest('.field').classList.remove('invalid');
           f.el.removeAttribute('aria-invalid');
         });
-        successText.innerHTML=data.activationRequired
+        successText.innerHTML=activationRequired
           ? 'Thank you, <b>'+esc(d.name)+'</b>! Your message has been received. One last step: Muhammad needs to confirm the one-time activation email sent to his inbox, after which your query will be delivered to his email.'
           : 'Thank you, <b>'+esc(d.name)+'</b>! Your message has been sent to Muhammad\'s email. He will get back to you soon.';
         successBox.classList.add('show');

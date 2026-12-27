@@ -3,25 +3,21 @@ import { promises as fs } from 'fs';
 import path from 'path';
 
 /*
- * Contact form endpoint.
+ * Contact form BACKUP endpoint (best-effort only).
  *
- * Every valid submission is emailed to Muhammad via FormSubmit's AJAX
- * endpoint (no account/API key needed). The FIRST submission ever sent
- * triggers a one-time activation email from FormSubmit to the recipient
- * inbox — Muhammad must click "Activate Form" in that email; after that,
- * every query arrives directly in his inbox with reply-to set to the
- * visitor's email.
+ * Email delivery does NOT happen here: the browser posts directly to
+ * FormSubmit's AJAX endpoint (see the submit handler in app/page.js),
+ * which emails the query to hmuhammadosman@gmail.com. Sending from the
+ * browser means the request carries the live site's real Referer/Origin
+ * and cannot be blocked the way serverless server-side requests can
+ * (that is what broke delivery on Netlify).
  *
- * Submissions are also appended to data/submissions.json as a backup
- * (best-effort: on Vercel the filesystem is ephemeral/read-only, so this
- * silently no-ops there — email delivery is the primary path).
- *
- * Change the recipient with the CONTACT_RECIPIENT_EMAIL env var.
+ * This route only validates the payload and appends a backup copy to
+ * data/submissions.json when the filesystem allows it (local runs).
+ * On Netlify/Vercel the filesystem is ephemeral, so this silently
+ * no-ops there — the email is the permanent record. It must never send
+ * email itself, or visitors would trigger duplicate emails.
  */
-
-const RECIPIENT = process.env.CONTACT_RECIPIENT_EMAIL || 'hmuhammadosman@gmail.com';
-const FORMSUBMIT_ENDPOINT =
-  process.env.FORMSUBMIT_ENDPOINT || `https://formsubmit.co/ajax/${RECIPIENT}`;
 
 const SUBJECTS = [
   'Product Hunting',
@@ -73,7 +69,7 @@ async function saveBackup(entry) {
     list.push(entry);
     await fs.writeFile(file, JSON.stringify(list, null, 2));
   } catch {
-    // Read-only/ephemeral filesystem (e.g. Vercel) — email is the record.
+    // Read-only/ephemeral filesystem (e.g. Netlify/Vercel) — email is the record.
   }
 }
 
@@ -112,98 +108,5 @@ export async function POST(request) {
 
   await saveBackup({ ...d, receivedAt: new Date().toISOString() });
 
-  // FormSubmit rejects AJAX submissions that arrive without a Referer
-  // header (it replies HTTP 200 with success:"false" and a message about
-  // opening the page through a web server). A server-side fetch sends no
-  // Referer/Origin by default, so forward the visitor's headers — that
-  // is what tells FormSubmit which website the form lives on.
-  const referer =
-    request.headers.get('referer') || request.headers.get('referrer') || '';
-  const originHeader = request.headers.get('origin') || '';
-  let origin = originHeader;
-  if (!origin && referer) {
-    try {
-      origin = new URL(referer).origin;
-    } catch {}
-  }
-  if (!origin && process.env.NEXT_PUBLIC_SITE_URL) {
-    origin = process.env.NEXT_PUBLIC_SITE_URL.replace(/\/+$/, '');
-  }
-  const pageUrl = referer || (origin ? `${origin}/` : '');
-
-  const headers = {
-    'Content-Type': 'application/json',
-    Accept: 'application/json',
-    'User-Agent':
-      'Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 ' +
-      '(KHTML, like Gecko) Chrome/131.0.0.0 Safari/537.36',
-  };
-  if (pageUrl) headers.Referer = pageUrl;
-  if (origin) headers.Origin = origin;
-
-  let res;
-  try {
-    res = await fetch(FORMSUBMIT_ENDPOINT, {
-      method: 'POST',
-      headers,
-      body: JSON.stringify({
-        name: d.name,
-        email: d.email,
-        phone: d.phone || 'Not provided',
-        subject: d.subject,
-        message: d.message,
-        _subject: `Amazon Product Research Inquiry — ${d.subject}`,
-        _template: 'table',
-        _replyto: d.email,
-        _captcha: 'false',
-        ...(pageUrl ? { _url: pageUrl } : {}),
-      }),
-    });
-  } catch (err) {
-    console.error('FormSubmit request failed:', err);
-    return NextResponse.json(
-      {
-        ok: false,
-        error:
-          'Your message could not be sent right now. Please try again, or email hmuhammadosman@gmail.com directly.',
-      },
-      { status: 502 }
-    );
-  }
-
-  const data = await res.json().catch(() => ({}));
-  // FormSubmit reports success as the STRING "true"/"false" and can
-  // return HTTP 200 even when it rejected the submission — never treat
-  // res.ok alone as success.
-  const succeeded =
-    data.success === true || String(data.success).toLowerCase() === 'true';
-  const message = String(data.message || '');
-  const text = message.toLowerCase();
-  const activationRequired =
-    text.includes('activat') ||
-    text.includes('confirm your email') ||
-    text.includes('verify your email');
-
-  if (activationRequired) {
-    // Submission is held until Muhammad clicks "Activate Form" in the
-    // one-time activation email — tell the visitor honestly.
-    return NextResponse.json({ ok: true, activationRequired: true });
-  }
-
-  if (!res.ok || !succeeded) {
-    console.error(
-      `FormSubmit rejected submission: HTTP ${res.status}, ` +
-        `success=${JSON.stringify(data.success)}, message=${JSON.stringify(message)}`
-    );
-    return NextResponse.json(
-      {
-        ok: false,
-        error:
-          'Your message could not be sent right now. Please try again, or email hmuhammadosman@gmail.com directly.',
-      },
-      { status: 502 }
-    );
-  }
-
-  return NextResponse.json({ ok: true, activationRequired: false });
+  return NextResponse.json({ ok: true });
 }
